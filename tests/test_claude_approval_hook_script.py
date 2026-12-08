@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -360,3 +362,53 @@ def test_hook_command_survives_shell_metacharacters_in_paths(
     argv = shlex.split(claude_code.hook_command())
     assert argv[0] == str(odd)
     assert argv[1:3] == ["-I", "-S"]
+
+
+def _git_bash() -> str | None:
+    # Claude Code runs hooks through Git Bash on Windows. Do not use
+    # shutil.which("bash"): System32\bash.exe is WSL, a different shell.
+    candidates = [
+        os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", ""),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ]
+    git = shutil.which("git")
+    if git:
+        candidates.append(str(Path(git).resolve().parent.parent / "bin" / "bash.exe"))
+    return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash hook shell is a Windows concern")
+def test_hook_command_runs_under_git_bash_and_denies_when_unconfigured(tmp_path: Path) -> None:
+    # Regression: on Windows the command was cmd.exe-quoted, bash ate the
+    # backslashes (exit 127), Claude Code treated that as a non-blocking error
+    # and approve mode ran every tool with no prompt. Run it the way Claude
+    # Code does; with no CONVOBOX_APPROVAL_* env the hook must fail closed.
+    bash = _git_bash()
+    if bash is None:
+        pytest.skip("Git Bash not found")
+    proc = subprocess.run(
+        [bash, "-c", hook_command()],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {}}),
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ.get("PATH", "")},
+        cwd=tmp_path,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_win32_hook_command_quotes_every_part_and_uses_forward_slashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from convobox.adapters import claude_code
+
+    monkeypatch.setattr(claude_code.sys, "platform", "win32")
+    monkeypatch.setattr(claude_code.sys, "executable", r"D:\a b\.venv\Scripts\python.exe")
+    monkeypatch.setattr(claude_code, "_HOOK_SCRIPT_PATH", Path(r"D:\src\it's $x\hook_script.py"))
+    cmd = claude_code.hook_command()
+    assert cmd.startswith('"D:/a b/.venv/Scripts/python.exe" -I -S ')
+    assert r'"D:/src/it' + "'" + r's \$x/hook_script.py"' in cmd

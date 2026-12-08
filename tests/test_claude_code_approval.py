@@ -96,7 +96,7 @@ async def test_ensure_settings_file_wires_the_hook_via_module_invocation() -> No
         assert hook["timeout"] > 125  # outlasts connect (5s) + decision (120s) waits
         assert " -m " not in hook["command"]
         assert "hook_script.py" in hook["command"]
-        assert sys.executable in hook["command"]
+        assert sys.executable.replace("\\", "/") in hook["command"]  # win32 uses /
         assert "matcher" not in pre_tool_use
         assert flags == ["--settings", str(path)]
     finally:
