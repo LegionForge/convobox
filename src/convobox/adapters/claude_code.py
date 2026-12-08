@@ -154,6 +154,8 @@ import logging
 import os
 import secrets
 import shlex
+import shutil
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -210,6 +212,63 @@ def _win32_hook_command(argv: list[str]) -> str:
             text = text.replace(ch, "\\" + ch)
         parts.append(text if text.startswith("-") else f'"{text}"')  # flags stay bare
     return " ".join(parts)
+
+
+def _hook_shell_argv() -> list[str] | None:
+    """The shell Claude Code runs hook commands through, or None if not found.
+
+    Windows: Git Bash (never System32's bash.exe, which is WSL).
+    """
+    if sys.platform != "win32":
+        return ["/bin/sh", "-c"]
+    candidates = [
+        os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", ""),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ]
+    git = shutil.which("git")
+    if git:
+        candidates.append(str(Path(git).resolve().parent.parent / "bin" / "bash.exe"))
+    found = next((c for c in candidates if c and Path(c).is_file()), None)
+    return [found, "-c"] if found else None
+
+
+def verify_hook_denies() -> str | None:
+    """Run the hook command the way Claude Code does, with no approval
+    channel configured; return a problem description, or None if it fails
+    closed as it must.
+
+    A hook that cannot even start (exit 127, bad quoting) is a *non-blocking*
+    error to Claude Code: the tool runs unguarded. approve mode must never
+    start on that, so ConvoBox proves the hook answers before trusting it.
+    """
+    shell = _hook_shell_argv()
+    if shell is None:
+        logger.warning("approval hook self-check skipped: no hook shell found")
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CONVOBOX_APPROVAL_")}
+    try:
+        proc = subprocess.run(  # nosec B603 -- fixed argv; command is our own
+            [*shell, hook_command()],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {}}),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"could not run the hook command: {exc}"
+    try:
+        decision = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
+    except (ValueError, KeyError, TypeError):
+        decision = None
+    if proc.returncode == 0 and decision == "deny":
+        return None
+    return (
+        f"hook command returned exit {proc.returncode}, decision {decision!r}; "
+        f"stderr: {proc.stderr.strip()[:200]}"
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -446,6 +505,12 @@ class ClaudeCodeAdapter(BackendAdapter):
             if self._proc is None or self._proc.returncode is not None:
                 env = None
                 if self._interactive_approval:
+                    problem = await asyncio.to_thread(verify_hook_denies)
+                    if problem is not None:
+                        raise RuntimeError(
+                            "approve mode refused: the approval hook is not working "
+                            f"({problem}). Claude Code would run tools with no approval."
+                        )
                     port = await self._ensure_approval_server()
                     env = dict(os.environ)
                     env["CONVOBOX_APPROVAL_HOST"] = _APPROVAL_HOST
