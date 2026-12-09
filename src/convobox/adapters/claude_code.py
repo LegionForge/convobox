@@ -154,7 +154,6 @@ import logging
 import os
 import secrets
 import shlex
-import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -177,7 +176,7 @@ from convobox.approval import hook_script
 _HOOK_SCRIPT_PATH = Path(hook_script.__file__).resolve()
 # Claude Code kills a hook at its timeout and treats that as a non-blocking
 # error (the tool would run), so it must outlast the hook's own connect and
-# decision waits. Seconds. (subprocess is imported only for list2cmdline.)
+# decision waits. Seconds.
 _HOOK_TIMEOUT_S = 150
 
 
@@ -191,8 +190,27 @@ def hook_command() -> str:
     """
     argv = [sys.executable, "-I", "-S", str(_HOOK_SCRIPT_PATH)]
     if sys.platform == "win32":
-        return subprocess.list2cmdline(argv)
+        return _win32_hook_command(argv)
     return shlex.join(argv)
+
+
+def _win32_hook_command(argv: list[str]) -> str:
+    """Quote for Git Bash, which is what Claude Code runs hooks through on Windows.
+
+    ``subprocess.list2cmdline`` only suits cmd.exe: it leaves a space-free
+    ``C:\\x\\python.exe`` bare, and bash eats the backslashes (``C:xpython.exe``,
+    exit 127). Claude Code treats that as a non-blocking error, so the tool ran
+    with no approval at all. Double-quote every path and use forward slashes
+    (python and cmd.exe accept both), escaping what bash expands inside quotes.
+    """
+    parts = []
+    for arg in argv:
+        text = arg.replace("\\", "/")  # no backslashes left to escape afterwards
+        for ch in ('"', "$", "`"):
+            text = text.replace(ch, "\\" + ch)
+        parts.append(text if text.startswith("-") else f'"{text}"')  # flags stay bare
+    return " ".join(parts)
+
 
 logger = logging.getLogger(__name__)
 
