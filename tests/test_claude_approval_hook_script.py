@@ -412,3 +412,34 @@ def test_win32_hook_command_quotes_every_part_and_uses_forward_slashes(
     cmd = claude_code.hook_command()
     assert cmd.startswith('"D:/a b/.venv/Scripts/python.exe" -I -S ')
     assert r'"D:/src/it' + "'" + r's \$x/hook_script.py"' in cmd
+
+
+def test_verify_hook_denies_passes_for_the_real_hook_command() -> None:
+    from convobox.adapters import claude_code
+
+    assert claude_code.verify_hook_denies() is None
+
+
+def test_verify_hook_denies_reports_a_hook_that_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from convobox.adapters import claude_code
+
+    # The 2026-12 failure shape: a command the shell cannot run (exit 127).
+    monkeypatch.setattr(claude_code, "hook_command", lambda: "no-such-program-xyz -I")
+    problem = claude_code.verify_hook_denies()
+    assert problem is not None
+    assert "127" in problem
+
+
+@pytest.mark.asyncio
+async def test_approve_mode_refuses_to_start_when_the_hook_is_broken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from convobox.adapters import claude_code
+
+    monkeypatch.setattr(claude_code, "verify_hook_denies", lambda: "exit 127")
+    adapter = claude_code.ClaudeCodeAdapter(command=["claude"], permission_mode="approve")
+    with pytest.raises(RuntimeError, match="approve mode refused"):
+        await adapter._ensure_proc()
+    assert adapter._proc is None
