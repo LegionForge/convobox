@@ -143,6 +143,13 @@ def test_pause_resume_ack_rejects_unknown_values() -> None:
         InteractionConfig(pause_resume_ack="file")
 
 
+def test_working_audio_cue_is_opt_in_and_validated() -> None:
+    assert AppConfig().interaction.working_audio_cue == "none"
+    assert InteractionConfig(working_audio_cue="periodic").working_audio_cue == "periodic"
+    with pytest.raises(ValueError):
+        InteractionConfig(working_audio_cue="loop")
+
+
 def test_interaction_config_tier_responses_off_by_default() -> None:
     # No behavior change for existing sessions: full responses spoken
     # exactly as before unless explicitly opted in.

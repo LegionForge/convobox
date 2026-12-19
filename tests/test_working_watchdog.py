@@ -49,9 +49,50 @@ class FakeAdapter:
 class FakePlayer:
     def __init__(self, playing: bool = False) -> None:
         self.playing = playing
+        self.played: list[tuple[object, int]] = []
 
     def is_playing(self) -> bool:
         return self.playing
+
+    def play_cue(self, samples: object, sample_rate: int) -> None:
+        self.played.append((samples, sample_rate))
+
+
+@pytest.mark.asyncio
+async def test_periodic_working_cue_plays_on_silent_busy_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = FakeAdapter(busy=True)
+    player = FakePlayer(playing=False)
+
+    await _run_ticks(
+        monkeypatch,
+        lambda: _working_watchdog(
+            adapter, player, WorkingIndicator(first_notice_s=2.0, repeat_s=10.0),
+            FakeOrchestrator(), QueuedInterjection(), working_audio_cue="periodic",
+        ),
+        n=2,
+    )
+
+    assert len(player.played) == 1
+
+
+@pytest.mark.asyncio
+async def test_working_cue_never_plays_while_audio_is_already_playing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    player = FakePlayer(playing=True)
+
+    await _run_ticks(
+        monkeypatch,
+        lambda: _working_watchdog(
+            FakeAdapter(busy=True), player, WorkingIndicator(first_notice_s=1.0),
+            FakeOrchestrator(), QueuedInterjection(), working_audio_cue="periodic",
+        ),
+        n=3,
+    )
+
+    assert player.played == []
 
 
 class FakeOrchestrator:

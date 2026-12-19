@@ -182,6 +182,13 @@ def test_pause_resume_ack_cycles_with_space_and_arrow(monkeypatch: pytest.Monkey
     assert value == "tone"
 
 
+def test_working_audio_cue_is_registered_as_a_choice_field() -> None:
+    interaction = next(s for s in settings_tui.SECTION_SPECS if s.key == "interaction")
+    spec = next(f for f in interaction.fields if f.key == "working_audio_cue")
+    assert spec.kind == "choice"
+    assert spec.choices == ("none", "periodic")
+
+
 def test_safeword_has_no_section_of_its_own() -> None:
     assert not any(s.key == "safeword" for s in settings_tui.SECTION_SPECS)
 

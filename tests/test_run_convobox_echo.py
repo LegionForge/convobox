@@ -123,6 +123,35 @@ def test_echo_aware_player_stop_clamps_estimate_to_now(silent_output_stream: Non
     assert player.playback_ended_at <= time.monotonic()
 
 
+def test_play_cue_is_not_response_audio(silent_output_stream: None) -> None:
+    """A working-audio cue shares the output device but is NOT a response:
+    it must not count as audible (barge-in could stop it or hard-stop the
+    backend over it) nor extend playback_ended_at (the overlap/approval
+    echo gates would drop a user's words spoken just after it)."""
+    player = EchoAwarePlayer()
+    player.play_cue(np.zeros(2400, dtype=np.float32), sample_rate=24000)
+    player.wait()
+    assert player.audible is False
+    assert player.playback_ended_at == 0.0
+
+
+def test_response_after_cue_is_audible_again(silent_output_stream: None) -> None:
+    """The cue exemption must not leak into the next real response."""
+    player = EchoAwarePlayer()
+    player.play_cue(np.zeros(2400, dtype=np.float32), sample_rate=24000)
+    player.wait()
+    player.play(np.zeros(2400, dtype=np.float32), sample_rate=24000)
+    assert player.playback_ended_at > 0.0
+    player.wait()
+
+
+def test_mute_player_cue_is_silent(silent_output_stream: None) -> None:
+    player = MutePlayer()
+    player.play_cue(np.zeros(2400, dtype=np.float32), sample_rate=24000)
+    assert player.is_playing() is False
+    assert player.playback_ended_at == 0.0
+
+
 def test_mute_player_never_marks_playback(silent_output_stream: None) -> None:
     player = MutePlayer()
     player.play(np.zeros(22050, dtype=np.float32), sample_rate=22050)
