@@ -437,6 +437,11 @@ class InteractionConfig(BaseModel):
     # intentionally not implemented yet -- not offered as a choice anywhere
     # until it is, so there's no dead-end option that just errors.
     pause_resume_ack: str = "none"
+    # A quiet recurring cue while the backend is busy but has not yet begun
+    # speaking.  It deliberately uses the same generated-tone approach as
+    # pause_resume_ack, not a bundled audio asset.  Off by default: a session
+    # that has not opted in remains acoustically identical to earlier builds.
+    working_audio_cue: str = "none"
     # Response tiering (docs/DESIGN-0.3.0-interaction-and-safety.md, Phase
     # 2): "voice always gives the tiered/short version." Off by default --
     # existing sessions hear the full response exactly as before. When on,
@@ -521,6 +526,15 @@ class InteractionConfig(BaseModel):
         if v not in ("none", "tone"):
             raise ValueError(
                 f"pause_resume_ack must be none or tone, not {v!r}"
+            )
+        return v
+
+    @field_validator("working_audio_cue")
+    @classmethod
+    def _validate_working_audio_cue(cls, v: str) -> str:
+        if v not in ("none", "periodic"):
+            raise ValueError(
+                f"working_audio_cue must be none or periodic, not {v!r}"
             )
         return v
 

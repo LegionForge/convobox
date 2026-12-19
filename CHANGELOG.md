@@ -46,6 +46,7 @@ minor versions carry feature and behavior changes.
   it).
 
 ### Added
+- **Opt-in periodic "working" sound** (`interaction.working_audio_cue: periodic`, default `none`; Settings TUI/web: "Working sound"). While the backend is busy and nothing is being spoken, a brief quiet two-note cue (about 0.4 s, low volume) plays on every silent-work heartbeat (every 6 s in this mode, 12 s otherwise). It is not a continuous loop, so it does not mask speech. It plays through the shared output device but is not treated as response audio: it never counts toward barge-in (`audible`) and never extends the playback-end estimate used by the overlap and approval echo gates, so speaking over or just after it cannot stop playback, hard-stop the backend, or get your words dropped as echo. Speech, stop, and barge-in replace it like any playback. Unit-tested; headset playback checked on one device. **Not yet checked live end to end** (watchdog plus safeword with a real backend and voice).
 - **Warning when `stt.hotwords` would be accepted as the approval phrase.**
   On noise Whisper can recite the hotwords list as the transcript (live UAT
   2026-11-21); if the approval phrase sits in the list as consecutive words, a

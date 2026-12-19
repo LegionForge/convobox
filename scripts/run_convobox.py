@@ -74,7 +74,7 @@ from convobox.adapters.base import BackendEvent, BackendEventType
 from convobox.adapters.codex import _CODEX_APPROVE_MODE_ERROR
 from convobox.approval import ApprovalDetector
 from convobox.audio.ack_tones import SAMPLE_RATE_HZ as ACK_TONE_SAMPLE_RATE_HZ
-from convobox.audio.ack_tones import generate_ack_tone
+from convobox.audio.ack_tones import generate_ack_tone, generate_working_tone
 from convobox.audio.incident_capture import IncidentCapture
 from convobox.audio.playback import AudioPlayer
 from convobox.config import (
@@ -997,6 +997,12 @@ class EchoAwarePlayer(AudioPlayer):
         # from the previous response. Set via on_first_block_played,
         # which this class owns exclusively -- see _mark_audible.
         self.audible = False
+        # A status cue (play_cue) shares the output device but is not a
+        # response: it must never read as audible response audio.
+        # _cue_next is the hand-off from play_cue() to play(); _cue_playing
+        # is what _mark_audible consults on the playback thread.
+        self._cue_next = False
+        self._cue_playing = False
         self.on_first_block_played = self._mark_audible
         # Confirmed live, 2026-07-28/29: without this, `audible` stayed
         # True for the entire gap between one response finishing and the
@@ -1009,6 +1015,8 @@ class EchoAwarePlayer(AudioPlayer):
         self.on_playback_complete = self._mark_not_audible
 
     def _mark_audible(self) -> None:
+        if self._cue_playing:
+            return
         self.audible = True
         # Lets post-hoc tools (scripts/analyze_incident.py) locate a
         # response in a capture's timeline directly from the log instead
@@ -1024,8 +1032,28 @@ class EchoAwarePlayer(AudioPlayer):
         # lands in our stop() override, which would clamp a
         # freshly-written estimate straight back down to "now".
         self.audible = False
+        self._cue_playing = self._cue_next
+        self._cue_next = False
         super().play(samples, sample_rate)
-        self.playback_ended_at = time.monotonic() + len(samples) / sample_rate
+        if not self._cue_playing:
+            self.playback_ended_at = time.monotonic() + len(samples) / sample_rate
+
+    def play_cue(self, samples, sample_rate) -> None:  # type: ignore[no-untyped-def]
+        """Play a brief status cue (e.g. the working-audio motif).
+
+        Same device and lifecycle as play() -- stop(), hard-stop and the
+        next response all replace it -- but it is NOT response audio: it
+        never sets ``audible`` (BargeInMonitor would otherwise stop it, or
+        with the abort preset hard-stop the backend, when the user speaks
+        over it) and never advances ``playback_ended_at`` (the overlap and
+        approval echo gates would otherwise drop words spoken just after
+        it). Routes through self.play() so subclass/mixin output hooks
+        still apply."""
+        self._cue_next = True
+        try:
+            self.play(samples, sample_rate)
+        finally:
+            self._cue_next = False
 
     async def play_stream(self, chunks, sample_rate) -> None:  # type: ignore[no-untyped-def]
         # Streaming playback's end is a moving target: each arriving chunk
@@ -1033,6 +1061,7 @@ class EchoAwarePlayer(AudioPlayer):
         # a synthesis stall (playback caught up and went silent, so the
         # next chunk plays from "now", not from the stale estimate).
         self.audible = False
+        self._cue_playing = False
 
         async def tracked():  # type: ignore[no-untyped-def]
             async for chunk in chunks:
@@ -1057,6 +1086,7 @@ class MutePlayer(EchoAwarePlayer):
     """
 
     def play(self, samples, sample_rate) -> None:  # type: ignore[no-untyped-def]
+        self._cue_next = False
         log.info("muted playback: %d samples @ %d Hz", len(samples), sample_rate)
 
     async def play_stream(self, chunks, sample_rate) -> None:  # type: ignore[no-untyped-def]
@@ -1233,6 +1263,7 @@ async def _working_watchdog(  # type: ignore[no-untyped-def]
     approval_gate: ApprovalPromptGate | None = None,
     web_forwarder: WebEventForwarder | None = None,
     vad_max_utterance_s: float | None = None,
+    working_audio_cue: str = "none",
 ) -> None:
     """Heartbeat: remind the user a silently-busy backend is still alive.
     Also flushes any Axis-2 ``queue``-preset interjection once the backend
@@ -1333,6 +1364,12 @@ async def _working_watchdog(  # type: ignore[no-untyped-def]
                 "say the safeword to abort%s",
                 color, elapsed, activity_tag, reset,
             )
+            if working_audio_cue == "periodic":
+                # This happens only during a silent-busy heartbeat.  The
+                # shared player replaces it immediately when speech starts;
+                # orchestrator hard-stop and barge-in already stop that same
+                # player, so the cue adds no parallel audio lifecycle.
+                player.play_cue(generate_working_tone(), ACK_TONE_SAMPLE_RATE_HZ)
         queued_text = interject_queue.flush_if_idle(busy, playing)
         if queued_text is not None:
             log.info("delivering queued interjection now that the turn is idle: %r", queued_text)
@@ -2762,12 +2799,15 @@ async def run(args: argparse.Namespace) -> None:
     # -- resolved at call time, so it's fine that this assignment textually
     # follows _dispatch_event's own definition (matches tui_state/
     # approval_gate, which _dispatch_event already closes over the same way).
-    indicator = WorkingIndicator()
+    working_audio_cue = config.interaction.working_audio_cue
+    repeat_s = 6.0 if working_audio_cue == "periodic" else 12.0
+    indicator = WorkingIndicator(repeat_s=repeat_s)
     watchdog_task = asyncio.create_task(
         _working_watchdog(
             adapter, player, indicator, orchestrator, interject_queue,
             segmenter, listening_gate, tui_state, continue_gate, approval_gate,
             web_forwarder, config.vad.max_utterance_s,
+            working_audio_cue,
         )
     )
     tui_render_task: asyncio.Task[None] | None = None
